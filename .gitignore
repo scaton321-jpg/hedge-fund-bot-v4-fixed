@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Bot runtime artifacts (machine-local, never commit)
+hedge_fund_bot.log
+bot_state.json
+bot_state.json.tmp
+trade_history.csv
+price_cache/
+my_stocks.txt
