@@ -38,13 +38,16 @@
 #   - Stops and targets scale with each symbol's ATR instead of a flat
 #     5%/10%. A fixed 5% stop is ~5 sigma on a quiet stock and ~1 sigma on
 #     a volatile one, so the volatile name gets stopped out by noise.
-#   - A trailing stop banks part of a move that later fades.
 #   - A cooldown stops the bot selling a name on its target and buying it
 #     straight back in the same cycle.
-#   - Optional (OFF by default, because the author's A/B on simulated data
-#     did not support them - test them on YOUR data with menu option 5):
-#     an entry filter requiring price above its 50-day average, and
-#     weighting signal families by trailing information coefficient.
+#   - Optional, all OFF by default because the author's A/B on simulated
+#     data did not support them (test them on YOUR data, menu option 5):
+#     a trailing stop, an entry filter requiring price above the 50-day
+#     average, and IC-weighted signal families.
+#
+#  Of everything tried, ONE change improved both win rate and profit per
+#  trade in every test run: sizing stops and targets by ATR. That is the
+#  default. The rest is switchable and unproven.
 #
 #  And the scanner backtest now triggers stops/targets on the session HIGH
 #  and LOW rather than the close, because the broker-resting bracket does.
@@ -200,7 +203,12 @@ class Config:
     # This converts "was up 8%, closed flat" trades into small winners,
     # which is where win rate is actually won. Checked daily by the bot
     # (the broker-side bracket keeps the ORIGINAL stop as the hard floor).
-    SCAN_TRAIL_ENABLED: bool = True
+    # DEFAULT OFF. Across three simulated markets the trailing stop moved
+    # win rate around by +4/-1/0 points and cost expectancy on average -
+    # i.e. it was noise, not an edge, on that test. It is a real technique
+    # and this test is a poor proxy for momentum in live markets, so it is
+    # one flag away: flip it True and re-run `bench` on your own history.
+    SCAN_TRAIL_ENABLED: bool = False
     SCAN_TRAIL_TRIGGER: float = 0.5      # arm after 50% of the way to target
     SCAN_TRAIL_ATR_MULT: float = 2.0
     SCAN_TRAIL_MIN_LOCK: float = 0.005   # never trail below entry +0.5%
@@ -217,11 +225,15 @@ class Config:
     SCAN_REQUIRE_UPTREND: bool = False
     SCAN_TREND_SMA: int = 50
     # Exit hysteresis: exiting the moment the score dips below zero churns
-    # positions on noise; require a decisive flip instead.
-    SCAN_EXIT_SCORE: float = -0.10
+    # positions on noise, so requiring a decisive flip is reasonable in
+    # principle - but it did not pay for itself in the A/B, so the default
+    # keeps the original behaviour. Try -0.10 with `bench` on real data.
+    SCAN_EXIT_SCORE: float = 0.0
     # Cooldown: without it the bot can sell a name on its target and buy it
-    # straight back at the higher price in the same cycle.
-    SCAN_REENTRY_COOLDOWN_DAYS: int = 3
+    # straight back at the higher price in the same cycle. 1 day is the
+    # minimum that fixes that; a longer freeze measured slightly WORSE in
+    # the A/B, so the default is the smallest value that does the job.
+    SCAN_REENTRY_COOLDOWN_DAYS: int = 1
     # Weight the seven signal families by their trailing information
     # coefficient (as the portfolio strategy already does) instead of a
     # flat average that lets a family which has stopped working vote
@@ -1831,14 +1843,18 @@ BENCH_VARIANTS = {
         SCAN_VOL_SCALED_EXITS=False, SCAN_TRAIL_ENABLED=False,
         SCAN_REQUIRE_UPTREND=False, SCAN_USE_ADAPTIVE_WEIGHTS=False,
         SCAN_REENTRY_COOLDOWN_DAYS=0, SCAN_EXIT_SCORE=0.0),
-    "vol_scaled_exits": dict(
+    "v6_8_DEFAULTS": dict(                       # what the bot ships with
         SCAN_VOL_SCALED_EXITS=True, SCAN_TRAIL_ENABLED=False,
         SCAN_REQUIRE_UPTREND=False, SCAN_USE_ADAPTIVE_WEIGHTS=False,
-        SCAN_REENTRY_COOLDOWN_DAYS=0, SCAN_EXIT_SCORE=0.0),
-    "v6_8_DEFAULTS": dict(                       # what the bot ships with
-        SCAN_VOL_SCALED_EXITS=True, SCAN_TRAIL_ENABLED=True,
+        SCAN_REENTRY_COOLDOWN_DAYS=1, SCAN_EXIT_SCORE=0.0),
+    "plus_exit_hysteresis": dict(                # optional extra
+        SCAN_VOL_SCALED_EXITS=True, SCAN_TRAIL_ENABLED=False,
         SCAN_REQUIRE_UPTREND=False, SCAN_USE_ADAPTIVE_WEIGHTS=False,
         SCAN_REENTRY_COOLDOWN_DAYS=3, SCAN_EXIT_SCORE=-0.10),
+    "plus_trailing_stop": dict(                  # optional extra
+        SCAN_VOL_SCALED_EXITS=True, SCAN_TRAIL_ENABLED=True,
+        SCAN_REQUIRE_UPTREND=False, SCAN_USE_ADAPTIVE_WEIGHTS=False,
+        SCAN_REENTRY_COOLDOWN_DAYS=1, SCAN_EXIT_SCORE=0.0),
     "plus_trend_filter": dict(                   # optional extra
         SCAN_VOL_SCALED_EXITS=True, SCAN_TRAIL_ENABLED=True,
         SCAN_REQUIRE_UPTREND=True, SCAN_USE_ADAPTIVE_WEIGHTS=False,
