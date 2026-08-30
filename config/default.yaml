@@ -1,0 +1,84 @@
+# Default configuration. Every key here matches a field in hedgefund.config;
+# unknown keys are rejected at load time, so typos fail loudly.
+#
+# Override any value from the environment:
+#   HEDGEFUND__PORTFOLIO__TARGET_VOL=0.15
+#   HEDGEFUND__DATA__PROVIDER=csv
+
+data:
+  provider: synthetic        # synthetic | csv
+  # A 30-name universe. Cross-sectional ranking needs breadth: on ten names the
+  # daily cross-section is mostly noise and the walk-forward IC goes to zero.
+  symbols: [
+    SYM001, SYM002, SYM003, SYM004, SYM005, SYM006, SYM007, SYM008, SYM009, SYM010, SYM011,
+    SYM012, SYM013, SYM014, SYM015, SYM016, SYM017, SYM018, SYM019, SYM020, SYM021, SYM022,
+    SYM023, SYM024, SYM025, SYM026, SYM027, SYM028, SYM029, SYM030
+  ]
+  start: "2015-01-01"
+  end: "2024-12-31"
+  csv_dir: data
+  cache_dir: data_cache
+  seed: 7
+  max_missing_frac: 0.02
+  max_stale_bars: 5          # a forward fill may not bridge a gap longer than this
+
+features:
+  momentum_windows: [5, 21, 63, 126]
+  vol_window: 21
+  rsi_window: 14
+  mean_reversion_window: 5
+  volume_window: 21
+  lag: 1                     # >=1. Feature at bar t sees only through bar t-1.
+  cross_sectional_rank: true
+
+labels:
+  horizon: 5                 # forward return over the next 5 bars
+  kind: forward_return
+  winsorize: 0.01
+
+model:
+  kind: ridge                # ridge | gbm
+  alpha: 10.0
+  random_state: 0
+
+cv:
+  n_splits: 14           # 504 + 14*126 bars covers ~9 years of the sample
+  min_train_bars: 504
+  test_bars: 126
+  embargo_bars: 5            # on top of the automatic purge of `horizon` bars
+
+portfolio:
+  max_gross: 1.0
+  max_net: 0.30
+  max_weight: 0.15
+  target_vol: 0.10
+  vol_lookback: 63
+  vol_floor: 0.02
+  min_trade: 0.005
+  long_short: true
+
+risk:
+  max_drawdown: 0.20
+  max_daily_loss: 0.05
+  max_leverage: 1.5
+  kill_switch_file: state/KILL
+  halt_on_breach: true
+
+execution:
+  mode: paper                # paper | live
+  commission_bps: 1.0
+  slippage_bps: 2.0
+  max_participation: 0.05
+  allow_live: false          # live orders need BOTH mode=live and this flag
+
+backtest:
+  initial_capital: 10000000.0
+  rebalance_every: 5
+  warmup_bars: 252
+  trading_days_per_year: 252
+
+logging:
+  level: INFO
+  json: true
+
+state_dir: state
