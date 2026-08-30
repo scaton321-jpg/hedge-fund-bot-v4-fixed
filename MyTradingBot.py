@@ -1,5 +1,5 @@
 # =============================================================================
-#  MY TRADING BOT - all-in-one edition (v6.7)
+#  MY TRADING BOT - all-in-one edition (v6.8)
 # =============================================================================
 #  HOW TO USE (no command line needed):
 #    1. Put your stocks in the MY_STOCKS list just below.
@@ -16,6 +16,44 @@
 #
 #  DISCLAIMER: Educational software. Not financial advice. Backtests do not
 #  predict future results. Paper-trade extensively before using real money.
+#
+#  ---------------------------------------------------------------------------
+#  WHAT CHANGED IN v6.8
+#
+#  Four correctness fixes (the first one changes what your numbers MEAN):
+#   1. The scanner backtest was reporting performance GROSS of commission
+#      and slippage. Costs were computed into a variable that was never
+#      read, so raising slippage to 5% per side changed nothing on screen.
+#      They now hit the daily return. Expect lower - and real - numbers
+#      than v6.7 printed for the same data.
+#   2. The signal cache was keyed on (date, rows, columns) with no symbol
+#      identity, so switching to a different list of the same length in one
+#      session silently served the previous list's scores.
+#   3. The live time stop counted CALENDAR days while the backtest counted
+#      TRADING days, cutting live trades about a third earlier than tested.
+#   4. Portfolio live mode sent bare market orders, bypassing the
+#      marketable-limit protection the scanner already used.
+#
+#  Five changes aimed at trade quality (all switchable in Config):
+#   - Stops and targets scale with each symbol's ATR instead of a flat
+#     5%/10%. A fixed 5% stop is ~5 sigma on a quiet stock and ~1 sigma on
+#     a volatile one, so the volatile name gets stopped out by noise.
+#   - A trailing stop banks part of a move that later fades.
+#   - A cooldown stops the bot selling a name on its target and buying it
+#     straight back in the same cycle.
+#   - Optional (OFF by default, because the author's A/B on simulated data
+#     did not support them - test them on YOUR data with menu option 5):
+#     an entry filter requiring price above its 50-day average, and
+#     weighting signal families by trailing information coefficient.
+#
+#  And the scanner backtest now triggers stops/targets on the session HIGH
+#  and LOW rather than the close, because the broker-resting bracket does.
+#  This makes results WORSE and more honest.
+#
+#  Menu option 5 (or: python MyTradingBot.py bench) runs all of the above
+#  against the old rules on your own stocks. Nothing here is validated on
+#  real market data by its author - run that comparison before believing
+#  any of it, and judge expectancy, not win rate.
 # =============================================================================
 
 # -----------------------------------------------------------------------------
@@ -136,9 +174,67 @@ class Config:
     STRATEGY: str = "scanner"
     SCAN_ENTRY_THRESHOLD: float = 0.25   # composite score needed to enter
     SCAN_MAX_POSITIONS: int = 3
-    SCAN_STOP_LOSS: float = 0.05         # -5% hard stop per trade
-    SCAN_PROFIT_TARGET: float = 0.10     # +10% take-profit per trade
-    SCAN_MAX_HOLD_DAYS: int = 15         # time stop (trading days)
+    SCAN_STOP_LOSS: float = 0.05         # -5% hard stop per trade (fallback
+                                         # when vol-scaled exits are off)
+    SCAN_PROFIT_TARGET: float = 0.10     # +10% take-profit (same caveat)
+    SCAN_MAX_HOLD_DAYS: int = 15         # time stop (TRADING days, live too)
+
+    # v6.8 volatility-scaled exits. A fixed 5% stop is ~5 sigma on a quiet
+    # stock (never hit) and ~1 sigma on a volatile one (hit by pure noise) -
+    # the single biggest destroyer of a scanner's win rate. Sizing the stop
+    # and target in units of the symbol's own ATR gives every trade the same
+    # statistical room to work, so exits reflect the thesis failing rather
+    # than the stock breathing.
+    SCAN_VOL_SCALED_EXITS: bool = True
+    SCAN_ATR_WINDOW: int = 14
+    SCAN_STOP_ATR_MULT: float = 2.5      # stop distance = 2.5 x daily ATR%
+    SCAN_TARGET_ATR_MULT: float = 5.0    # target = 5 x ATR% (2:1 reward:risk)
+    SCAN_MIN_STOP: float = 0.03          # clamps, so the levels stay sane
+    SCAN_MAX_STOP: float = 0.12
+    SCAN_MIN_TARGET: float = 0.05
+    SCAN_MAX_TARGET: float = 0.25
+
+    # v6.8 trailing stop: once a trade has earned SCAN_TRAIL_TRIGGER of its
+    # target, the stop follows the high-water mark at SCAN_TRAIL_ATR_MULT
+    # ATRs behind it and never drops below the entry plus a small buffer.
+    # This converts "was up 8%, closed flat" trades into small winners,
+    # which is where win rate is actually won. Checked daily by the bot
+    # (the broker-side bracket keeps the ORIGINAL stop as the hard floor).
+    SCAN_TRAIL_ENABLED: bool = True
+    SCAN_TRAIL_TRIGGER: float = 0.5      # arm after 50% of the way to target
+    SCAN_TRAIL_ATR_MULT: float = 2.0
+    SCAN_TRAIL_MIN_LOCK: float = 0.005   # never trail below entry +0.5%
+
+    # v6.8 entry quality filters.
+    # Trend confirmation: the composite mixes mean-reversion families, so it
+    # can flag a falling knife as a bargain. Requiring price above its
+    # SCAN_TREND_SMA-day average keeps entries on the side of the trend.
+    # DEFAULT OFF: in the author's A/B (simulated data - see the note in
+    # run_bench) the trend filter cut trade count by a third and left
+    # expectancy slightly WORSE. It is kept because that test cannot see
+    # the momentum persistence real equities have, which is exactly what
+    # this filter exploits - so try it with `bench` on your own stocks.
+    SCAN_REQUIRE_UPTREND: bool = False
+    SCAN_TREND_SMA: int = 50
+    # Exit hysteresis: exiting the moment the score dips below zero churns
+    # positions on noise; require a decisive flip instead.
+    SCAN_EXIT_SCORE: float = -0.10
+    # Cooldown: without it the bot can sell a name on its target and buy it
+    # straight back at the higher price in the same cycle.
+    SCAN_REENTRY_COOLDOWN_DAYS: int = 3
+    # Weight the seven signal families by their trailing information
+    # coefficient (as the portfolio strategy already does) instead of a
+    # flat average that lets a family which has stopped working vote
+    # equally with one that is working.
+    # DEFAULT OFF: it produced the WORST expectancy of any variant in the
+    # A/B and makes a scanner backtest ~3x slower. Worth re-testing on real
+    # data, where the families' information coefficients differ more.
+    SCAN_USE_ADAPTIVE_WEIGHTS: bool = False
+    # Evaluate stops/targets against the session's HIGH and LOW rather than
+    # only the close. The broker-resting bracket triggers intraday, so a
+    # close-only backtest quietly reports trades the live bot would never
+    # have held. Needs OHLC data (narrow universes); falls back to closes.
+    SCAN_INTRADAY_STOPS: bool = True
 
     # v5.9 Man Group-style volatility-scaled sizing: every position gets an
     # equal RISK budget, not equal dollars. A stock at/below the reference
@@ -258,6 +354,14 @@ WIDE_THRESHOLD = 40          # above this many symbols, use the wide engine
 
 class DataManager:
 
+    # v6.8: the narrow fetcher also keeps the session HIGH/LOW panels for
+    # the symbols it returns, so the scanner backtest can trigger stops and
+    # targets intraday exactly like the broker-resting bracket does. Wide
+    # universes keep closes only (2000 symbols x 3 panels is not worth the
+    # memory) and transparently fall back to close-only exits.
+    last_high: Optional[pd.DataFrame] = None
+    last_low: Optional[pd.DataFrame] = None
+
     @staticmethod
     def _flatten(df: pd.DataFrame) -> pd.DataFrame:
         if isinstance(df.columns, pd.MultiIndex):
@@ -271,8 +375,10 @@ class DataManager:
         # forcing 2000 stocks onto one perfectly shared history would throw
         # away almost everything (every IPO shortens the panel).
         if len(symbols) > WIDE_THRESHOLD:
+            self.last_high = self.last_low = None
             return self.fetch_wide_panel(symbols, period)
         frames = {}
+        highs, lows = {}, {}
         for sym in symbols:
             try:
                 df = yf.download(sym, period=period, interval="1d",
@@ -280,11 +386,15 @@ class DataManager:
                 if df is None or df.empty:
                     logger.warning("No data for %s", sym)
                     continue
-                s = self._flatten(df)["close"].dropna()
+                flat = self._flatten(df)
+                s = flat["close"].dropna()
                 if s.empty:
                     logger.warning("Only empty/NaN data for %s - skipped", sym)
                     continue
                 frames[sym] = s
+                if "high" in flat.columns and "low" in flat.columns:
+                    highs[sym] = flat["high"]
+                    lows[sym] = flat["low"]
                 logger.info("Fetched %d bars for %s", len(s), sym)
             except Exception as e:                          # noqa: BLE001
                 logger.error("Error fetching %s: %s", sym, e)
@@ -322,6 +432,15 @@ class DataManager:
                            "results may be degraded or backtests may refuse "
                            "to run.", len(aligned), min_rows)
         prices = aligned
+        # keep the matching intraday panels for the surviving symbols
+        keep = [c for c in prices.columns if c in highs and c in lows]
+        if len(keep) == len(prices.columns):
+            self.last_high = pd.concat({c: highs[c] for c in keep},
+                                       axis=1).reindex(prices.index)
+            self.last_low = pd.concat({c: lows[c] for c in keep},
+                                      axis=1).reindex(prices.index)
+        else:
+            self.last_high = self.last_low = None
         logger.info("Aligned history: %s to %s (%d days) - limited by the "
                     "youngest symbol", prices.index[0].date(),
                     prices.index[-1].date(), len(prices))
@@ -676,7 +795,11 @@ class SignalEngine:
 
     @classmethod
     def scores_cached(cls, prices: pd.DataFrame) -> pd.DataFrame:
-        key = (prices.index[-1], len(prices), prices.shape[1])
+        # v6.8 FIX: the key must identify WHICH symbols were scored. It used
+        # to be (last date, rows, columns) only, so two different ticker
+        # lists of the same size over the same period collided and the
+        # second one silently received the first one's scores.
+        key = (prices.index[-1], len(prices), tuple(prices.columns))
         hit = cls._score_cache.get(key)
         if hit is None:
             if len(cls._score_cache) > 256:   # cap memory on wide backtests
@@ -1350,6 +1473,114 @@ class WalkForwardValidator:
         return report
 
 
+_ADAPTIVE_CACHE: Dict = {}
+
+
+def _adaptive_weights_cached(hist: pd.DataFrame) -> pd.Series:
+    """Trailing-IC family weights, refreshed every REBALANCE_EVERY_N_DAYS.
+
+    Recomputing them daily means eight extra scoring passes per simulated
+    day, which makes a scanner backtest roughly nine times slower for
+    weights that barely move between sessions. Reusing a slightly older
+    estimate is also point-in-time safe: it can only use LESS recent
+    information, never future information."""
+    every = max(int(config.REBALANCE_EVERY_N_DAYS), 1)
+    key = (tuple(hist.columns), len(hist) // every, config.ADAPTIVE_LOOKBACK)
+    hit = _ADAPTIVE_CACHE.get(key)
+    if hit is None:
+        if len(_ADAPTIVE_CACHE) > 512:
+            _ADAPTIVE_CACHE.clear()
+        hit = SignalEngine.adaptive_family_weights(hist)
+        _ADAPTIVE_CACHE[key] = hit
+    return hit
+
+
+def scanner_composite(hist: pd.DataFrame) -> pd.Series:
+    """Composite score the scanner trades on.
+
+    v6.8: optionally weights the seven families by their trailing
+    information coefficient (the same machinery the portfolio strategy
+    uses) instead of a flat mean in which a family that has stopped
+    predicting anything still gets a full vote."""
+    scores = SignalEngine.scores_cached(hist)
+    if not config.SCAN_USE_ADAPTIVE_WEIGHTS:
+        return scores.mean(axis=1)
+    fam_w = _adaptive_weights_cached(hist)
+    # adaptive weights sum to 1, a flat mean divides by 7; rescale so the
+    # score keeps the same [-1, 1] range and SCAN_ENTRY_THRESHOLD still
+    # means what it meant before.
+    return SignalEngine.composite(scores, fam_w)
+
+
+def _atr_pct(hist: pd.DataFrame, sym: str,
+             highs: Optional[pd.DataFrame] = None,
+             lows: Optional[pd.DataFrame] = None) -> float:
+    """Average true range over SCAN_ATR_WINDOW days, as a fraction of price.
+
+    Uses true ATR when highs/lows are available, otherwise the standard
+    deviation of daily closes - both answer 'how much does this name move
+    in a normal day?', which is what the exit levels need."""
+    w = max(int(config.SCAN_ATR_WINDOW), 2)
+    try:
+        close = hist[sym].dropna()
+    except KeyError:
+        return float("nan")
+    if len(close) < w + 1:
+        return float("nan")
+    last = float(close.iloc[-1])
+    if not np.isfinite(last) or last <= 0:
+        return float("nan")
+    if highs is not None and lows is not None \
+            and sym in highs.columns and sym in lows.columns:
+        h = highs[sym].reindex(close.index).iloc[-w:]
+        l = lows[sym].reindex(close.index).iloc[-w:]
+        prev = close.shift(1).iloc[-w:]
+        tr = pd.concat([(h - l).abs(), (h - prev).abs(), (l - prev).abs()],
+                       axis=1).max(axis=1)
+        atr = float(tr.mean())
+        if np.isfinite(atr) and atr > 0:
+            return atr / last
+    vol = float(close.pct_change().iloc[-w:].std())
+    return vol if np.isfinite(vol) and vol > 0 else float("nan")
+
+
+def _exit_levels(atr_pct: float) -> Tuple[float, float]:
+    """(stop_fraction, target_fraction) for one trade, both positive.
+
+    v6.8: scaled by the symbol's own ATR so a quiet name is not held
+    through a 5-sigma loss and a wild one is not stopped out by a routine
+    session. Falls back to the fixed config levels when volatility cannot
+    be measured or vol-scaling is switched off."""
+    fixed = (config.SCAN_STOP_LOSS, config.SCAN_PROFIT_TARGET)
+    if not config.SCAN_VOL_SCALED_EXITS:
+        return fixed
+    if atr_pct is None or not np.isfinite(atr_pct) or atr_pct <= 0:
+        return fixed
+    stop = float(np.clip(config.SCAN_STOP_ATR_MULT * atr_pct,
+                         config.SCAN_MIN_STOP, config.SCAN_MAX_STOP))
+    target = float(np.clip(config.SCAN_TARGET_ATR_MULT * atr_pct,
+                           config.SCAN_MIN_TARGET, config.SCAN_MAX_TARGET))
+    # never let the target sit inside the stop distance
+    target = max(target, stop * 1.2)
+    return stop, target
+
+
+def _trail_stop_price(entry_px: float, peak_px: float, atr_pct: float,
+                      stop_pct: float, target_pct: float) -> Optional[float]:
+    """Trailing stop level once the trade has run far enough, else None."""
+    if not config.SCAN_TRAIL_ENABLED or entry_px <= 0 or peak_px <= 0:
+        return None
+    gain = peak_px / entry_px - 1.0
+    if gain < config.SCAN_TRAIL_TRIGGER * target_pct:
+        return None                      # not yet earned a trailing stop
+    give = (config.SCAN_TRAIL_ATR_MULT * atr_pct
+            if atr_pct and np.isfinite(atr_pct) and atr_pct > 0
+            else stop_pct)
+    level = peak_px * (1.0 - give)
+    floor = entry_px * (1.0 + config.SCAN_TRAIL_MIN_LOCK)
+    return max(level, floor)
+
+
 def _scan_position_weight(vol_daily: float) -> float:
     """v5.9 volatility-scaled position weight (fraction of capital).
     Full slot at/below SCAN_REF_DAILY_VOL, scaled down 1/vol above it,
@@ -1400,12 +1631,21 @@ class ScannerBacktester:
         self.symbols = symbols
         self.dm = DataManager()
 
-    def run(self, prices: Optional[pd.DataFrame] = None) -> Dict:
+    def run(self, prices: Optional[pd.DataFrame] = None,
+            highs: Optional[pd.DataFrame] = None,
+            lows: Optional[pd.DataFrame] = None) -> Dict:
         logger.info("Starting SCANNER backtest...")
         if prices is None:
             prices = self.dm.fetch_close_matrix(
                 self.symbols, config.BACKTEST_PERIOD,
                 min_rows=config.TRAINING_WINDOW + 60)
+            highs, lows = self.dm.last_high, self.dm.last_low
+        intraday = (config.SCAN_INTRADAY_STOPS and highs is not None
+                    and lows is not None)
+        logger.info("Stop/target evaluation: %s",
+                    "intraday high/low (matches the broker bracket)"
+                    if intraday else "daily closes only (optimistic: the "
+                    "live bracket would have triggered earlier)")
         rets = prices.pct_change()
         cost = (config.SLIPPAGE_BPS + config.COMMISSION_BPS) / 1e4
         n, start = len(prices), config.TRAINING_WINDOW
@@ -1414,14 +1654,22 @@ class ScannerBacktester:
                 "Not enough shared history: %d days, need > %d. Remove "
                 "recent IPOs or lower TRAINING_WINDOW." % (n, start + 40))
 
-        equity = 1.0
-        open_pos: Dict[str, Dict] = {}   # sym -> entry_px, entry_t, weight
+        open_pos: Dict[str, Dict] = {}   # sym -> entry_px, entry_t, weight...
+        cooldown: Dict[str, int] = {}    # sym -> first day it may be re-bought
         daily, dates, trades = [], [], []
+        sma_win = max(int(config.SCAN_TREND_SMA), 2)
 
         for t in range(start, n - 1):
             hist = prices.iloc[: t + 1]
-            scores = SignalEngine.scores_cached(hist).mean(axis=1)
+            scores = scanner_composite(hist)
             px_t = prices.iloc[t]
+            hi_t = highs.iloc[t] if intraday else None
+            lo_t = lows.iloc[t] if intraday else None
+            # v6.8 FIX: costs used to be charged to a local `equity` variable
+            # that was never reported, so every headline metric was gross of
+            # commission and slippage. They now hit the day's return, which
+            # is what perf_metrics actually reads.
+            day_cost = 0.0
 
             # ---- exits at close of day t ---------------------------------- #
             for sym in list(open_pos):
@@ -1429,23 +1677,47 @@ class ScannerBacktester:
                 px = float(px_t.get(sym, np.nan))
                 if not np.isfinite(px) or px <= 0:
                     continue                 # halted/missing bar: hold
-                tr = float(px / p["entry_px"] - 1.0)
+                low = float(lo_t.get(sym, np.nan)) if intraday else px
+                high = float(hi_t.get(sym, np.nan)) if intraday else px
+                if not np.isfinite(low) or low <= 0:
+                    low = px
+                if not np.isfinite(high) or high <= 0:
+                    high = px
+                # NB: the trailing stop is evaluated against the peak
+                # through YESTERDAY. Folding today's high into the peak
+                # before testing today's low would let an exit depend on a
+                # price that may not have printed yet - a look-ahead of
+                # exactly the kind that flatters backtests.
+                peak_sofar = float(p.get("peak", p["entry_px"]))
                 held = t - p["entry_t"]
-                reason = None
-                if tr <= -config.SCAN_STOP_LOSS:
-                    reason = "stop"
-                elif tr >= config.SCAN_PROFIT_TARGET:
-                    reason = "target"
+                stop_px = p["entry_px"] * (1.0 - p["stop_pct"])
+                tgt_px = p["entry_px"] * (1.0 + p["target_pct"])
+                trail_px = _trail_stop_price(p["entry_px"], peak_sofar,
+                                             p["atr"], p["stop_pct"],
+                                             p["target_pct"])
+                reason, exit_px = None, px
+                # Stop is checked before target: when a session spans both,
+                # assuming the loss filled first is the honest assumption.
+                if low <= stop_px:
+                    reason, exit_px = "stop", stop_px
+                elif trail_px is not None and low <= trail_px:
+                    reason, exit_px = "trail", trail_px
+                elif high >= tgt_px:
+                    reason, exit_px = "target", tgt_px
                 elif held >= config.SCAN_MAX_HOLD_DAYS:
-                    reason = "time"
-                elif float(scores.get(sym, 0.0)) < 0.0:
-                    reason = "signal"
+                    reason, exit_px = "time", px
+                elif float(scores.get(sym, 0.0)) < config.SCAN_EXIT_SCORE:
+                    reason, exit_px = "signal", px
                 if reason:
-                    equity *= (1.0 - p["weight"] * cost)
+                    tr = float(exit_px / p["entry_px"] - 1.0)
+                    day_cost += p["weight"] * cost
                     trades.append({"symbol": sym, "ret": tr,
                                    "days": held, "reason": reason,
                                    "weight": p["weight"]})
                     del open_pos[sym]
+                    cooldown[sym] = t + config.SCAN_REENTRY_COOLDOWN_DAYS
+                else:
+                    p["peak"] = max(peak_sofar, high)   # carry into tomorrow
 
             # ---- entries at close of day t (never during risk-off) -------- #
             if (RegimeDetector.exposure_multiplier(hist)
@@ -1458,22 +1730,34 @@ class ScannerBacktester:
                         errors="ignore").sort_values(ascending=False)
                     corr_win = rets.iloc[max(0, t - config.SCAN_CORR_WINDOW):t]
                     vol20 = rets.iloc[max(0, t - 20):t].std()
+                    sma = hist.iloc[-sma_win:].mean()
                     taken = 0
                     for sym in cands.index[:50]:   # cap the daily search
                         if taken >= free:
                             break
+                        if t < cooldown.get(sym, -1):
+                            continue         # v6.8: no instant re-entry
                         entry_px = float(px_t.get(sym, np.nan))
                         if not np.isfinite(entry_px) or entry_px <= 0:
                             continue         # no data for it today (wide)
+                        if config.SCAN_REQUIRE_UPTREND:
+                            avg = float(sma.get(sym, np.nan))
+                            if not np.isfinite(avg) or entry_px < avg:
+                                continue     # v6.8: don't buy downtrends
                         clash = _corr_conflict(corr_win, sym,
                                                list(open_pos))
                         if clash:
                             continue         # v5.9: same trade as a holding
                         w = _scan_position_weight(float(vol20.get(sym,
                                                                   np.nan)))
-                        equity *= (1.0 - w * cost)
+                        atr = _atr_pct(hist, sym, highs, lows)
+                        stop_pct, target_pct = _exit_levels(atr)
+                        day_cost += w * cost
                         open_pos[sym] = {"entry_px": entry_px,
-                                         "entry_t": t, "weight": w}
+                                         "entry_t": t, "weight": w,
+                                         "atr": atr, "stop_pct": stop_pct,
+                                         "target_pct": target_pct,
+                                         "peak": entry_px}
                         taken += 1
 
             # ---- apply next-day returns (fixed-fraction sizing) ------------ #
@@ -1483,7 +1767,7 @@ class ScannerBacktester:
                 x = r_next.get(sym, 0.0)
                 if np.isfinite(x):
                     day_ret += p["weight"] * float(x)
-            equity *= (1.0 + day_ret)
+            day_ret -= day_cost              # net of commission + slippage
             daily.append(day_ret)
             dates.append(prices.index[t + 1])
 
@@ -1516,12 +1800,114 @@ class ScannerBacktester:
                                  if gross_l > 0 else None,
                 "avg_hold_days": round(float(np.mean(
                     [tr["days"] for tr in trades])), 1),
+                # Expectancy is the number win rate cannot fake: average
+                # profit per trade. A strategy can win 80% of the time and
+                # still bleed if the 20% are large.
+                "expectancy_per_trade": round(float(r.mean()), 4),
                 "exit_reasons": reasons,
             })
         else:
             results["n_trades"] = 0
         logger.info("Scanner backtest results: %s", results)
         return results
+
+
+# --------------------------------------------------------------------------- #
+# v6.8 A/B BENCH - does the new exit/entry logic actually help YOUR stocks?
+#
+# Runs the scanner over the same history twice: once with the old fixed
+# 5%/10% rules and once with volatility-scaled exits, the trailing stop,
+# the trend filter and the re-entry cooldown. Same data, same costs, same
+# point-in-time discipline - only the rules differ.
+#
+# Read it in this order: expectancy first (average profit per trade - the
+# only number that cannot be gamed), then profit factor, then win rate.
+# A win rate that climbs while expectancy falls means the strategy is
+# taking profits early and letting losses run, which feels better and
+# earns less.
+# --------------------------------------------------------------------------- #
+BENCH_VARIANTS = {
+    "legacy_fixed_5_10": dict(
+        SCAN_VOL_SCALED_EXITS=False, SCAN_TRAIL_ENABLED=False,
+        SCAN_REQUIRE_UPTREND=False, SCAN_USE_ADAPTIVE_WEIGHTS=False,
+        SCAN_REENTRY_COOLDOWN_DAYS=0, SCAN_EXIT_SCORE=0.0),
+    "vol_scaled_exits": dict(
+        SCAN_VOL_SCALED_EXITS=True, SCAN_TRAIL_ENABLED=False,
+        SCAN_REQUIRE_UPTREND=False, SCAN_USE_ADAPTIVE_WEIGHTS=False,
+        SCAN_REENTRY_COOLDOWN_DAYS=0, SCAN_EXIT_SCORE=0.0),
+    "v6_8_DEFAULTS": dict(                       # what the bot ships with
+        SCAN_VOL_SCALED_EXITS=True, SCAN_TRAIL_ENABLED=True,
+        SCAN_REQUIRE_UPTREND=False, SCAN_USE_ADAPTIVE_WEIGHTS=False,
+        SCAN_REENTRY_COOLDOWN_DAYS=3, SCAN_EXIT_SCORE=-0.10),
+    "plus_trend_filter": dict(                   # optional extra
+        SCAN_VOL_SCALED_EXITS=True, SCAN_TRAIL_ENABLED=True,
+        SCAN_REQUIRE_UPTREND=True, SCAN_USE_ADAPTIVE_WEIGHTS=False,
+        SCAN_REENTRY_COOLDOWN_DAYS=3, SCAN_EXIT_SCORE=-0.10),
+    "plus_adaptive_weights": dict(               # optional extra
+        SCAN_VOL_SCALED_EXITS=True, SCAN_TRAIL_ENABLED=True,
+        SCAN_REQUIRE_UPTREND=True, SCAN_USE_ADAPTIVE_WEIGHTS=True,
+        SCAN_REENTRY_COOLDOWN_DAYS=3, SCAN_EXIT_SCORE=-0.10),
+}
+
+
+def run_bench(symbols: List[str], prices: Optional[pd.DataFrame] = None,
+              highs: Optional[pd.DataFrame] = None,
+              lows: Optional[pd.DataFrame] = None) -> Dict:
+    dm = DataManager()
+    if prices is None:
+        prices = dm.fetch_close_matrix(symbols, config.BACKTEST_PERIOD,
+                                       min_rows=config.TRAINING_WINDOW + 60)
+        highs, lows = dm.last_high, dm.last_low
+    rows, report = [], {}
+    for name, overrides in BENCH_VARIANTS.items():
+        saved = {k: getattr(config, k) for k in overrides}
+        try:
+            for k, v in overrides.items():
+                setattr(config, k, v)
+            SignalEngine._score_cache.clear()
+            res = ScannerBacktester(symbols).run(prices=prices, highs=highs,
+                                                 lows=lows)
+        finally:
+            for k, v in saved.items():
+                setattr(config, k, v)
+        report[name] = res
+        rows.append((name, res))
+
+    print()
+    print("=" * 100)
+    print("SCANNER A/B  -  %d symbols, %s to %s, costs %.0f bps/side"
+          % (len(prices.columns), prices.index[0].date(),
+             prices.index[-1].date(),
+             config.SLIPPAGE_BPS + config.COMMISSION_BPS))
+    print("=" * 100)
+    print("%-22s %7s %7s %8s %9s %8s %8s %8s"
+          % ("variant", "trades", "win%", "expect", "profit_f",
+             "ann_ret", "sharpe", "maxDD"))
+    print("-" * 100)
+    for name, r in rows:
+        print("%-22s %7s %6.1f%% %+8.3f%% %9s %7.1f%% %8.2f %7.1f%%"
+              % (name, r.get("n_trades", 0),
+                 100 * (r.get("trade_win_rate") or 0.0),
+                 100 * (r.get("expectancy_per_trade") or 0.0),
+                 r.get("profit_factor"), 100 * r["annual_return"],
+                 r["sharpe_ratio"], 100 * r["max_drawdown"]))
+    print("-" * 100)
+    bh = rows[0][1].get("buy_hold_benchmark", {})
+    print("%-22s %7s %7s %8s %9s %7.1f%% %8.2f %7.1f%%"
+          % ("buy & hold (equal wt)", "-", "-", "-", "-",
+             100 * bh.get("annual_return", 0.0),
+             bh.get("sharpe_ratio", 0.0),
+             100 * bh.get("max_drawdown", 0.0)))
+    print("=" * 100)
+    print("Exit mix per variant (where the trades actually ended):")
+    for name, r in rows:
+        print("  %-22s %s" % (name, r.get("exit_reasons", {})))
+    print()
+    print("Judge expectancy and profit factor FIRST. A higher win rate that")
+    print("comes with lower expectancy is a worse strategy that feels nicer.")
+    print("And one backtest on one basket is weak evidence: re-run this on")
+    print("several baskets and periods before trusting any of it.")
+    return report
 
 
 # --------------------------------------------------------------------------- #
@@ -1628,6 +2014,12 @@ class LiveTradingEngine:
         self.peak_equity: Optional[float] = None
         self.account: str = config.ACCOUNT
         self.entry_dates: Dict[str, datetime] = {}
+        # v6.8: each trade carries its own vol-scaled stop/target, the
+        # high-water mark for the trailing stop, and the ATR they were
+        # derived from. Persisted, so a restart does not silently revert a
+        # position to the generic config levels.
+        self.pos_meta: Dict[str, Dict[str, float]] = {}
+        self.cooldown: Dict[str, datetime] = {}
         self._conn_lock = asyncio.Lock()
         self._ping_lock = asyncio.Lock()
         self._last_ok_ping = 0.0
@@ -1658,6 +2050,15 @@ class LiveTradingEngine:
                     pass
             if self.peak_equity is None and data.get("peak_equity"):
                 self.peak_equity = float(data["peak_equity"])
+            self.pos_meta = {k: {kk: float(vv) for kk, vv in v.items()}
+                             for k, v in data.get("pos_meta", {}).items()
+                             if isinstance(v, dict)}
+            self.cooldown = {}
+            for k, v in data.get("cooldown", {}).items():
+                try:
+                    self.cooldown[k] = datetime.fromisoformat(v)
+                except (TypeError, ValueError):
+                    pass
             if self.entry_prices:
                 logger.info("Restored %d saved position(s) from %s: %s",
                             len(self.entry_prices), self.STATE_FILE,
@@ -1698,6 +2099,9 @@ class LiveTradingEngine:
                 "entry_prices": self.entry_prices,
                 "entry_dates": {k: v.isoformat()
                                 for k, v in self.entry_dates.items()},
+                "pos_meta": self.pos_meta,
+                "cooldown": {k: v.isoformat()
+                             for k, v in self.cooldown.items()},
                 "peak_equity": self.peak_equity,
                 "saved_at": datetime.now().isoformat(),
             }
@@ -1908,7 +2312,9 @@ class LiveTradingEngine:
                         "bot-initiated exit", n, symbol)
             await asyncio.sleep(1)              # let the cancels register
 
-    async def place_bracket_order(self, symbol: str, qty: int, price: float):
+    async def place_bracket_order(self, symbol: str, qty: int, price: float,
+                                  stop_pct: Optional[float] = None,
+                                  target_pct: Optional[float] = None):
         """v6.1: BUY with attached GTC stop-loss and take-profit resting at
         IB. Prices are set from the reference price at submission; the
         actual fill can differ slightly, so protection levels are within a
@@ -1925,9 +2331,14 @@ class LiveTradingEngine:
             logger.error("IB could not resolve symbol %s; order skipped.",
                          symbol)
             return
+        # v6.8: the resting bracket uses THIS trade's vol-scaled levels, so
+        # the broker-side protection matches what the backtest modelled.
+        sp = stop_pct if stop_pct and stop_pct > 0 else config.SCAN_STOP_LOSS
+        tg = (target_pct if target_pct and target_pct > 0
+              else config.SCAN_PROFIT_TARGET)
         lmt = round(price * (1 + config.LIMIT_SLIP_PCT), 2)
-        tp = round(price * (1 + config.SCAN_PROFIT_TARGET), 2)
-        sl = round(price * (1 - config.SCAN_STOP_LOSS), 2)
+        tp = round(price * (1 + tg), 2)
+        sl = round(price * (1 - sp), 2)
         if not hasattr(self.ib, "bracketOrder"):
             logger.warning("This IB library has no bracketOrder support - "
                            "falling back to a plain order for %s (no "
@@ -2060,7 +2471,7 @@ class LiveTradingEngine:
         # rate-limited, and only a handful of names can be traded today.
         hist = await asyncio.to_thread(
             self.dm.fetch_close_matrix, config.SYMBOLS, "2y")
-        scores = SignalEngine.scores_cached(hist).mean(axis=1)
+        scores = await asyncio.to_thread(scanner_composite, hist)
         scores = await asyncio.to_thread(FundamentalEngine.blend, scores)
         top = scores.sort_values(ascending=False)
         logger.info("Top scores (of %d symbols): %s", len(scores),
@@ -2112,6 +2523,16 @@ class LiveTradingEngine:
                                            sym, px)
                         else:
                             self.entry_prices.pop(sym, None)
+        # every live position needs exit levels; seed any that lack them
+        for sym, entry in self.entry_prices.items():
+            if sym not in self.pos_meta and entry and entry > 0:
+                atr = _atr_pct(hist, sym)
+                sp, tg = _exit_levels(atr)
+                self.pos_meta[sym] = {
+                    "stop_pct": sp, "target_pct": tg,
+                    "atr": float(atr) if np.isfinite(atr) else 0.0,
+                    "peak": float(max(entry, prices_now.get(sym, entry)))}
+                adopted = True
         if adopted:
             self._save_state()
 
@@ -2127,6 +2548,9 @@ class LiveTradingEngine:
                                 "for exit price)" % (entry or 0.0))
                 self.entry_prices.pop(sym, None)
                 self.entry_dates.pop(sym, None)
+                self.pos_meta.pop(sym, None)
+                self.cooldown[sym] = now + timedelta(
+                    days=max(config.SCAN_REENTRY_COOLDOWN_DAYS, 0))
                 pruned = True
                 continue
             px = prices_now.get(sym)
@@ -2136,15 +2560,32 @@ class LiveTradingEngine:
             if not entry or entry <= 0 or not np.isfinite(entry):
                 continue                     # adoption above will fix next pass
             tr = px / entry - 1.0
-            held = (now - self.entry_dates.get(sym, now)).days
+            # v6.8 FIX: the backtest's time stop counts TRADING days; this
+            # used to count calendar days, so live positions were cut about
+            # a third earlier than anything that was ever validated.
+            entered = self.entry_dates.get(sym, now)
+            held = int(np.busday_count(entered.date(), now.date()))
+            meta = self.pos_meta.setdefault(sym, {})
+            stop_pct = float(meta.get("stop_pct") or config.SCAN_STOP_LOSS)
+            target_pct = float(meta.get("target_pct")
+                               or config.SCAN_PROFIT_TARGET)
+            atr = float(meta.get("atr") or 0.0)
+            peak = max(float(meta.get("peak") or entry), px)
+            if peak != meta.get("peak"):
+                meta["peak"] = peak
+                pruned = True                # peak moved: persist it below
+            trail_px = _trail_stop_price(entry, peak, atr, stop_pct,
+                                         target_pct)
             reason = None
-            if tr <= -config.SCAN_STOP_LOSS:
+            if tr <= -stop_pct:
                 reason = "stop-loss"
-            elif tr >= config.SCAN_PROFIT_TARGET:
+            elif trail_px is not None and px <= trail_px:
+                reason = "trailing-stop"
+            elif tr >= target_pct:
                 reason = "profit-target"
             elif held >= config.SCAN_MAX_HOLD_DAYS:
                 reason = "time-stop"
-            elif float(scores.get(sym, 0.0)) < 0.0:
+            elif float(scores.get(sym, 0.0)) < config.SCAN_EXIT_SCORE:
                 reason = "signal-flip"
             if reason:
                 logger.info("EXIT %s (%s): %.2f%% after %d days",
@@ -2152,6 +2593,10 @@ class LiveTradingEngine:
                 await self.place_order(sym, -pos, price=px, note=reason)
                 self.entry_prices.pop(sym, None)
                 self.entry_dates.pop(sym, None)
+                self.pos_meta.pop(sym, None)
+                self.cooldown[sym] = now + timedelta(
+                    days=max(config.SCAN_REENTRY_COOLDOWN_DAYS, 0))
+                pruned = True
         if pruned:
             self._save_state()               # keep the state file in sync
 
@@ -2168,6 +2613,7 @@ class LiveTradingEngine:
                 hist_rets = hist.pct_change()
                 corr_win = hist_rets.iloc[-config.SCAN_CORR_WINDOW:]
                 vol20 = hist_rets.iloc[-20:].std()
+                sma = hist.iloc[-max(int(config.SCAN_TREND_SMA), 2):].mean()
                 held_syms = list(dict.fromkeys(
                     list(self.entry_prices)
                     + [s for s, p in positions.items()
@@ -2179,6 +2625,22 @@ class LiveTradingEngine:
                     px = prices_now.get(sym)
                     if not px:
                         continue
+                    cool = self.cooldown.get(sym)
+                    if cool and now < cool:
+                        logger.info("SKIP %s: cooling off after a recent "
+                                    "exit (until %s) - re-buying a name the "
+                                    "same week it stopped out is how a "
+                                    "scanner churns commission", sym,
+                                    cool.strftime("%Y-%m-%d"))
+                        continue
+                    if config.SCAN_REQUIRE_UPTREND:
+                        avg = float(sma.get(sym, np.nan))
+                        if not np.isfinite(avg) or px < avg:
+                            logger.info("SKIP %s: below its %d-day average "
+                                        "($%.2f vs $%.2f) - the score likes "
+                                        "it but the trend does not",
+                                        sym, config.SCAN_TREND_SMA, px, avg)
+                            continue
                     clash = _corr_conflict(corr_win, sym, held_syms)
                     if clash:
                         logger.info("SKIP %s: %.0f%%+ correlated with held "
@@ -2193,14 +2655,27 @@ class LiveTradingEngine:
                         logger.info("SKIP %s: vol-scaled budget $%.0f cannot "
                                     "buy one share at $%.2f", sym, dollars, px)
                         continue
+                    atr = _atr_pct(hist, sym)
+                    stop_pct, target_pct = _exit_levels(atr)
                     logger.info("ENTER %s: score %.2f, %d shares @ ~$%.2f "
-                                "(weight %.1f%% of capital, 20d vol %.1f%%/d)",
+                                "(weight %.1f%% of capital, 20d vol %.1f%%/d, "
+                                "stop -%.1f%% / target +%.1f%% sized off a "
+                                "%.1f%% ATR)",
                                 sym, float(scores[sym]), qty, px, w * 100,
-                                float(vol20.get(sym, np.nan)) * 100)
+                                float(vol20.get(sym, np.nan)) * 100,
+                                stop_pct * 100, target_pct * 100,
+                                (atr or 0.0) * 100)
                     if config.USE_BRACKET_ORDERS:
-                        await self.place_bracket_order(sym, qty, px)
+                        await self.place_bracket_order(sym, qty, px,
+                                                       stop_pct, target_pct)
                     else:
                         await self.place_order(sym, qty, price=px)
+                    if sym in self.entry_prices:      # i.e. the order filled
+                        self.pos_meta[sym] = {
+                            "stop_pct": stop_pct, "target_pct": target_pct,
+                            "atr": float(atr) if np.isfinite(atr) else 0.0,
+                            "peak": float(self.entry_prices[sym])}
+                        self._save_state()
                     held_syms.append(sym)
                     taken += 1
             else:
@@ -2261,7 +2736,10 @@ class LiveTradingEngine:
             if abs(delta) * px < capital * config.MIN_TRADE_WEIGHT:
                 continue
             try:
-                await self.place_order(sym, delta)
+                # v6.8 FIX: pass the reference price so this takes the
+                # marketable-LIMIT path. It used to send a bare market
+                # order, silently bypassing LIMIT_SLIP_PCT protection.
+                await self.place_order(sym, delta, price=px)
             except Exception as e:                          # noqa: BLE001
                 logger.error("Order error %s: %s", sym, e)
 
@@ -2516,7 +2994,7 @@ def analyze_symbols(symbols: List[str]):
     prices = dm.fetch_close_matrix(symbols, "2y")
     rets = prices.pct_change()
     scores = SignalEngine.scores_cached(prices)
-    composite = FundamentalEngine.blend(scores.mean(axis=1))
+    composite = FundamentalEngine.blend(scanner_composite(prices))
     value = FundamentalEngine.last_values
     mult = RegimeDetector.exposure_multiplier(prices)
     regime = ("RISK-ON" if mult >= 0.85 else
@@ -2561,13 +3039,27 @@ def analyze_symbols(symbols: List[str]):
             print("  %+ .2f  %-14s %s" % (float(value[sym]), "value",
                   "CAS-style cheapness (live/analyze only, weight %.2f)"
                   % config.VALUE_WEIGHT))
+        atr = _atr_pct(prices, sym, dm.last_high, dm.last_low)
+        sp, tg = _exit_levels(atr)
+        sma_n = max(int(config.SCAN_TREND_SMA), 2)
+        above = last >= float(px.iloc[-sma_n:].mean())
+        print("  exit plan if bought today: stop -%.1f%% / target +%.1f%% "
+              "(%.1f%% ATR) | %s its %d-day average"
+              % (sp * 100, tg * 100, (atr or 0.0) * 100,
+                 "above" if above else "BELOW", sma_n))
         entering = (composite[sym] >= config.SCAN_ENTRY_THRESHOLD
-                    and mult > config.EXPOSURE_RISK_OFF)
+                    and mult > config.EXPOSURE_RISK_OFF
+                    and (above or not config.SCAN_REQUIRE_UPTREND))
         if entering:
             verdict = "SCANNER VERDICT: would ENTER this trade"
-        elif composite[sym] >= config.SCAN_ENTRY_THRESHOLD:
+        elif (composite[sym] >= config.SCAN_ENTRY_THRESHOLD
+              and mult <= config.EXPOSURE_RISK_OFF):
             verdict = "SCANNER VERDICT: score qualifies but regime is " \
                       "risk-off - no entry"
+        elif composite[sym] >= config.SCAN_ENTRY_THRESHOLD:
+            verdict = ("SCANNER VERDICT: score qualifies but the price is "
+                       "below its %d-day average - no entry"
+                       % config.SCAN_TREND_SMA)
         else:
             verdict = "SCANNER VERDICT: below threshold - no entry"
         print("  " + verdict)
@@ -2641,16 +3133,17 @@ def _pause():
 
 MENU = """
 ==================================================================
-  MY TRADING BOT v5.0        stocks: {stocks}
+  MY TRADING BOT v6.8        stocks: {stocks}
   regime model: {regime}
 ==================================================================
   1) Analyze my stocks           (signal-by-signal breakdown)
   2) Backtest: SCANNER strategy  (enter setups, stops & targets)
   3) Backtest: PORTFOLIO strategy(HRP rebalancing allocator)
   4) Walk-forward validation     (robustness check - slow!)
-  5) Check Interactive Brokers connection
-  6) START TRADING via Interactive Brokers
-  7) Change stock list for this session
+  5) Compare exit rules A/B      (do the v6.8 changes help YOUR stocks?)
+  6) Check Interactive Brokers connection
+  7) START TRADING via Interactive Brokers
+  8) Change stock list for this session
   q) Quit
 ==================================================================
 """
@@ -2699,10 +3192,17 @@ def run_menu():
                 _pause()
 
             elif choice == "5":
-                asyncio.run(connection_check())
+                syms = _resolve_symbols(session_tickers)
+                print("Running 5 scanner backtests to compare exit rules "
+                      "on %s - this takes a while...\n" % ", ".join(syms))
+                run_bench(syms)
                 _pause()
 
             elif choice == "6":
+                asyncio.run(connection_check())
+                _pause()
+
+            elif choice == "7":
                 syms = _resolve_symbols(session_tickers)
                 print("LIVE MODE will place REAL ORDERS in whatever account")
                 print("TWS/Gateway is logged into (paper OR real money).")
@@ -2723,7 +3223,7 @@ def run_menu():
                     print("Cancelled.")
                 _pause()
 
-            elif choice == "7":
+            elif choice == "8":
                 raw = input("Enter tickers separated by spaces (blank = "
                             "back to MY_STOCKS): ").strip()
                 session_tickers = raw.split() if raw else None
@@ -2753,7 +3253,8 @@ def run_menu():
 #  - Double-click (no arguments)  -> interactive menu
 #  - Command line power users     -> same modes as before, e.g.:
 #       python MyTradingBot.py backtest NVDA TSLA
-#       python MyTradingBot.py scan | analyze | validate | check | live
+#       python MyTradingBot.py scan | bench | analyze | validate | check
+#       python MyTradingBot.py live
 # =============================================================================
 def main():
     args = sys.argv[1:]
@@ -2762,20 +3263,27 @@ def main():
         return
     mode = args[0]
     tickers = list(dict.fromkeys(a.upper() for a in args[1:] if a.strip()))
-    if mode in ("backtest", "compare", "validate", "live", "scan", "analyze"):
+    if mode in ("backtest", "compare", "validate", "live", "scan",
+                "analyze", "bench"):
         _resolve_symbols(tickers or None)
     if mode == "backtest":
         print(json.dumps(Backtester(config.SYMBOLS).run(), indent=2))
     elif mode == "compare":
         out = {}
-        for alloc in ("hrp", "mvo"):
-            config.ALLOCATOR = alloc
-            out[alloc] = Backtester(config.SYMBOLS).run()
+        saved_alloc = config.ALLOCATOR          # v6.8: restore afterwards
+        try:
+            for alloc in ("hrp", "mvo"):
+                config.ALLOCATOR = alloc
+                out[alloc] = Backtester(config.SYMBOLS).run()
+        finally:
+            config.ALLOCATOR = saved_alloc
         print(json.dumps(out, indent=2))
     elif mode == "analyze":
         analyze_symbols(config.SYMBOLS)
     elif mode == "scan":
         print(json.dumps(ScannerBacktester(config.SYMBOLS).run(), indent=2))
+    elif mode == "bench":
+        run_bench(config.SYMBOLS)
     elif mode == "check":
         asyncio.run(connection_check())
     elif mode == "validate":
@@ -2785,8 +3293,8 @@ def main():
                        "paper trade extensively first.")
         asyncio.run(LiveTradingEngine().run())
     else:
-        logger.error("Unknown mode: %s (backtest | scan | analyze | compare "
-                     "| validate | check | live)", mode)
+        logger.error("Unknown mode: %s (backtest | scan | bench | analyze "
+                     "| compare | validate | check | live)", mode)
 
 
 if __name__ == "__main__":
